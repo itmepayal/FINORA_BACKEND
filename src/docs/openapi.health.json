@@ -1,0 +1,82 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Finora Backend API — Health Check",
+    "version": "1.0.0",
+    "description": "Centralized health check specification for the Finora backend."
+  },
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Centralized Finora API health check",
+        "description": "Verifies Express API liveness, MongoDB connection + ping, Redis PING/PONG, Firebase Admin initialization state, and Cloudinary configuration/reachability.",
+        "tags": ["Health"],
+        "parameters": [
+          {
+            "name": "verify",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean" },
+            "description": "When true, performs a live Cloudinary ping check in addition to configuration status."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Healthy — API and all required services (MongoDB, Redis, Firebase) are operational.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Finora API health status",
+                  "data": {
+                    "status": "healthy",
+                    "uptime": 12345,
+                    "timestamp": "2026-12-15T10:00:00.000Z",
+                    "environment": "development",
+                    "services": {
+                      "api": { "status": "healthy" },
+                      "mongodb": { "status": "connected", "pingOk": true },
+                      "redis": {
+                        "status": "connected",
+                        "pingOk": true,
+                        "latencyMs": 39
+                      },
+                      "firebase": { "status": "initialized" },
+                      "cloudinary": { "status": "configured" }
+                    }
+                  },
+                  "meta": null
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Degraded — API is running but one or more required dependencies are unavailable.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Finora API health status",
+                  "data": {
+                    "status": "degraded",
+                    "uptime": 12345,
+                    "timestamp": "2026-12-15T10:00:00.000Z",
+                    "environment": "development",
+                    "services": {
+                      "api": { "status": "healthy" },
+                      "mongodb": { "status": "disconnected", "pingOk": false },
+                      "redis": { "status": "disconnected", "pingOk": false },
+                      "firebase": { "status": "not_initialized" },
+                      "cloudinary": { "status": "not_configured" }
+                    }
+                  },
+                  "meta": null
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

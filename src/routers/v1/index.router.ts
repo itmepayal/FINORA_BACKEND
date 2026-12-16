@@ -1,0 +1,46 @@
+import express from 'express';
+import accountRouter from './account.router';
+import analyticsRouter from './analytics.router';
+import attachmentRouter from './attachment.router';
+import authRouter from './auth.router';
+import billRouter from './bill.router';
+import budgetRouter from './budget.router';
+import categoryRouter from './category.router';
+import dashboardRouter from './dashboard.router';
+import goalRouter from './goal.router';
+import notificationRouter from './notification.router';
+import settingsRouter from './settings.router';
+import splitRouter from './split.router';
+import streakRouter from './streak.router';
+import syncRouter from './sync.router';
+import transactionRouter from './transaction.router';
+import transferRouter from './transfer.router';
+import userRouter from './user.router';
+import verificationRouter from './verification.router';
+import wealthRouter from './wealth.router';
+import healthRouter from '../health.router';
+
+const v1Router = express.Router();
+
+v1Router.use('/health', healthRouter);
+v1Router.use('/auth', authRouter);
+v1Router.use('/users', userRouter);
+v1Router.use('/streaks', streakRouter);
+v1Router.use('/sync', syncRouter);
+v1Router.use('/accounts', accountRouter);
+v1Router.use('/analytics', analyticsRouter);
+v1Router.use('/attachments', attachmentRouter);
+v1Router.use('/categories', categoryRouter);
+v1Router.use('/budgets', budgetRouter);
+v1Router.use('/goals', goalRouter);
+v1Router.use('/bills', billRouter);
+v1Router.use('/dashboard', dashboardRouter);
+v1Router.use('/notifications', notificationRouter);
+v1Router.use('/settings', settingsRouter);
+v1Router.use('/splits', splitRouter);
+v1Router.use('/transactions', transactionRouter);
+v1Router.use('/transfers', transferRouter);
+v1Router.use('/verify', verificationRouter);
+v1Router.use('/wealth', wealthRouter);
+
+export default v1Router;
