@@ -38,6 +38,16 @@ export async function updateUserPreferences(
   if (input.cloudBackup !== undefined) patch.cloudBackup = input.cloudBackup;
   if (input.currency !== undefined) patch.currency = input.currency;
   if (input.language !== undefined) patch.language = input.language;
+  if (input.minBuffer !== undefined) {
+    if (input.minBuffer === null) {
+      patch.minBuffer = null;
+      patch.minBufferPaise = null;
+    } else {
+      const paise = Math.round(input.minBuffer * 100);
+      patch.minBufferPaise = paise;
+      patch.minBuffer = Math.round(paise) / 100;
+    }
+  }
 
   const preferences = await UserPreferencesModel.findOneAndUpdate(
     { userId: userObjId },

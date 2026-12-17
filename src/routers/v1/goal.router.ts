@@ -2,6 +2,7 @@ import express from "express";
 import {
   contributeGoalHandler,
   createGoalHandler,
+  deleteGoalContributionHandler,
   deleteGoalHandler,
   getGoalByIdHandler,
   getGoalProgressHandler,
@@ -20,6 +21,7 @@ import { objectIdParamSchema } from "../../validators/account.validator";
 import {
   contributeGoalSchema,
   createGoalSchema,
+  goalContributionParamSchema,
   listGoalContributionsQuerySchema,
   listGoalsQuerySchema,
   updateGoalSchema,
@@ -242,6 +244,40 @@ goalRouter.post(
   validateRequestParams(objectIdParamSchema),
   validateRequestBody(contributeGoalSchema),
   contributeGoalHandler,
+);
+
+/**
+ * @openapi
+ * /api/v1/goals/{id}/contributions/{contributionId}:
+ *   delete:
+ *     summary: Void a goal contribution and recalculate goal and reserved account balance
+ *     tags:
+ *       - Goals
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *       - in: path
+ *         name: contributionId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Goal contribution voided and balances recalculated
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/UnauthorizedError'
+ *       404:
+ *         description: Goal or contribution not found
+ */
+goalRouter.delete(
+  "/:id/contributions/:contributionId",
+  validateRequestParams(goalContributionParamSchema),
+  deleteGoalContributionHandler,
 );
 
 /**

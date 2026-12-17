@@ -11,6 +11,8 @@ export interface IUserPreferences extends Document {
   cloudBackup: boolean;
   currency: string;
   language: SupportedLanguage;
+  minBuffer?: number | null;
+  minBufferPaise?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -40,6 +42,16 @@ const userPreferencesSchema = new Schema<IUserPreferences>(
       type: String,
       enum: ["en", "hi"],
       default: "en",
+    },
+    minBuffer: {
+      type: Number,
+      default: null,
+      min: [0, "minBuffer cannot be negative"],
+    },
+    minBufferPaise: {
+      type: Number,
+      default: null,
+      min: [0, "minBufferPaise cannot be negative"],
     },
   },
   {

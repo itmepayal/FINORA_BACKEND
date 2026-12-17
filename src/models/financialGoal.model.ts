@@ -14,6 +14,7 @@ export interface IFinancialGoal {
   targetDate?: Date | null;
   icon: string;
   status: FinancialGoalStatus;
+  keepReserved?: boolean;
   completedAt?: Date | null;
   archivedAt?: Date | null;
   deletedAt?: Date | null;
@@ -52,14 +53,6 @@ const financialGoalSchema = new Schema<IFinancialGoal>(
       type: Number,
       default: 0,
       min: [0, "savedAmount cannot be negative"],
-      validate: {
-        validator: function (this: unknown, value: number) {
-          const target = (this as { targetAmount?: unknown } | null)
-            ?.targetAmount;
-          return typeof target === "number" ? value <= target : true;
-        },
-        message: "savedAmount cannot exceed targetAmount",
-      },
     },
 
     savedPaise: {
@@ -99,6 +92,11 @@ const financialGoalSchema = new Schema<IFinancialGoal>(
       type: String,
       enum: ["active", "completed", "archived"],
       default: "active",
+    },
+
+    keepReserved: {
+      type: Boolean,
+      default: false,
     },
 
     completedAt: {

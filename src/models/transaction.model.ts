@@ -6,6 +6,8 @@ export const TRANSACTION_TYPES = [
   "transfer",
   "opening_balance",
   "liability_payment",
+  "goal_transfer_in",
+  "goal_transfer_out",
   "goal_allocation",
   "goal_release",
   "investment_purchase",
@@ -56,6 +58,10 @@ export interface ITransaction extends Document {
   note?: string | null;
   relatedEntityType?: TransactionRelatedEntityType | null;
   relatedEntityId?: Types.ObjectId | null;
+  billId?: Types.ObjectId | null;
+  seriesId?: Types.ObjectId | null;
+  cycleDueDate?: Date | null;
+  voidedAt?: Date | null;
   reversalOfTransactionId?: Types.ObjectId | null;
   idempotencyKey?: string | null;
   requestHash?: string | null;
@@ -137,6 +143,24 @@ const transactionSchema = new Schema<ITransaction>(
     },
     relatedEntityId: {
       type: Schema.Types.ObjectId,
+      default: null,
+    },
+    billId: {
+      type: Schema.Types.ObjectId,
+      ref: "Bill",
+      default: null,
+    },
+    seriesId: {
+      type: Schema.Types.ObjectId,
+      ref: "Bill",
+      default: null,
+    },
+    cycleDueDate: {
+      type: Date,
+      default: null,
+    },
+    voidedAt: {
+      type: Date,
       default: null,
     },
     reversalOfTransactionId: {

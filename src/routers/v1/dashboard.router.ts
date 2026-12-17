@@ -47,6 +47,12 @@ dashboardRouter.get(
   getDashboardOverviewHandler,
 );
 
+dashboardRouter.get(
+  "/summary",
+  validateQueryParams(dashboardOverviewQuerySchema),
+  getDashboardOverviewHandler,
+);
+
 /**
  * @openapi
  * /api/v1/dashboard/cashflow:

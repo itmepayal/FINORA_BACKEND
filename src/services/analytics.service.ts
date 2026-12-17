@@ -13,6 +13,8 @@ import {
   resolveTxPaise,
   toPaise,
 } from "./accountBalance.service";
+import { isOverdueIst, toIstDateKey } from "../utils/istDate";
+import { buildUnpaidBillFilter } from "./billQueries";
 import {
   AnalyticsOverviewQuery,
   CashflowForecastQuery,
@@ -435,11 +437,7 @@ export async function getMoneyHealth(userId: string, query: MoneyHealthQuery) {
       .select("savedPaise")
       .lean()
       .exec(),
-    BillModel.find({
-      userId: userObjId,
-      deletedAt: null,
-      status: "upcoming",
-    })
+    BillModel.find(buildUnpaidBillFilter(userObjId))
       .select("dueDate amountPaise")
       .lean()
       .exec(),
@@ -524,8 +522,8 @@ export async function getMoneyHealth(userId: string, query: MoneyHealthQuery) {
 
   // 5. Bill Timeliness Pillar (15 pts)
   const now = new Date();
-  const overdueCount = bills.filter(
-    (b) => new Date(b.dueDate).getTime() < now.getTime(),
+  const overdueCount = bills.filter((b) =>
+    isOverdueIst(new Date(b.dueDate), "upcoming", now),
   ).length;
   const billScore =
     bills.length === 0
@@ -630,12 +628,9 @@ export async function getCashflowForecast(
       .select("type amountPaise amount")
       .lean()
       .exec(),
-    BillModel.find({
-      userId: userObjId,
-      deletedAt: null,
-      status: "upcoming",
-      dueDate: { $lte: horizonEnd },
-    })
+    BillModel.find(
+      buildUnpaidBillFilter(userObjId, { dueDate: { $lte: horizonEnd } }),
+    )
       .select("name amountPaise dueDate")
       .sort({ dueDate: 1 })
       .lean()
@@ -657,12 +652,12 @@ export async function getCashflowForecast(
 
   const billsByDay = new Map<string, number>();
   let upcomingBillsTotalPaise = 0;
+  const todayKey = toIstDateKey(now);
   for (const bill of upcomingBills) {
     const due = new Date(bill.dueDate);
-    const key =
-      due.getTime() < now.getTime()
-        ? now.toISOString().slice(0, 10)
-        : due.toISOString().slice(0, 10);
+    const key = isOverdueIst(due, "upcoming", now)
+      ? todayKey
+      : due.toISOString().slice(0, 10);
     const amt = bill.amountPaise || 0;
     billsByDay.set(key, (billsByDay.get(key) ?? 0) + amt);
     upcomingBillsTotalPaise += amt;

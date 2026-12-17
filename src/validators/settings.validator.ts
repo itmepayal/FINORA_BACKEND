@@ -14,6 +14,7 @@ export const updatePreferencesSchema = z
       .length(3, "Currency must be a 3-letter ISO code")
       .optional(),
     language: z.enum(["en", "hi"]).optional(),
+    minBuffer: z.number().finite().min(0, "minBuffer cannot be negative").nullable().optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one preference field must be provided",

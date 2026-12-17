@@ -26,6 +26,10 @@ const isoDateString = z
 
 export const createBudgetSchema = z
   .object({
+    scopeType: z.enum(["categories", "all"]).optional(),
+    categoryIds: z
+      .array(z.string().regex(objectIdRegex, "Invalid categoryId format"))
+      .optional(),
     categoryId: z
       .string()
       .regex(objectIdRegex, "Invalid categoryId format")
@@ -51,6 +55,17 @@ export const createBudgetSchema = z
     endDate: isoDateString.nullable().optional(),
   })
   .superRefine((data, ctx) => {
+    if (
+      data.scopeType === "categories" &&
+      (!data.categoryIds || data.categoryIds.length === 0) &&
+      !data.categoryId
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Select at least one category for category-scoped budgets",
+        path: ["categoryIds"],
+      });
+    }
     if (data.period === "custom" && (!data.startDate || !data.endDate)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -77,6 +92,10 @@ export const createBudgetSchema = z
 
 export const updateBudgetSchema = z
   .object({
+    scopeType: z.enum(["categories", "all"]).optional(),
+    categoryIds: z
+      .array(z.string().regex(objectIdRegex, "Invalid categoryId format"))
+      .optional(),
     categoryId: z
       .string()
       .regex(objectIdRegex, "Invalid categoryId format")
@@ -140,6 +159,7 @@ export const listBudgetsQuerySchema = z.object({
     .enum(["createdAt", "limitAmount", "utilization"])
     .default("createdAt"),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),
+  tzOffsetMinutes: z.coerce.number().int().min(-720).max(840).optional(),
 });
 
 export const budgetSummaryQuerySchema = z.object({
@@ -148,6 +168,7 @@ export const budgetSummaryQuerySchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}$/, "month must be in YYYY-MM format")
     .optional(),
+  tzOffsetMinutes: z.coerce.number().int().min(-720).max(840).optional(),
 });
 
 export const budgetTransactionsQuerySchema = z.object({

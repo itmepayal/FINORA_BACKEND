@@ -37,6 +37,9 @@ export async function createAccount(userId: string, input: CreateAccountInput) {
   }
 
   const openingBalancePaise = toPaise(input.openingBalance ?? input.balance ?? 0);
+  if (openingBalancePaise < 0) {
+    throw ApiError.badRequest("Opening balance cannot be negative");
+  }
   const initialBalance = fromPaise(openingBalancePaise);
   const account = await FinancialAccountModel.create({
     userId,
@@ -51,19 +54,33 @@ export async function createAccount(userId: string, input: CreateAccountInput) {
   });
 
   if (openingBalancePaise > 0) {
-    await TransactionModel.create({
-      userId,
-      accountId: account._id,
-      type: "opening_balance",
-      status: "posted",
-      amountPaise: openingBalancePaise,
-      amount: initialBalance,
-      currency: account.currency,
-      name: `Opening balance: ${account.name}`,
-      occurredAt: account.createdAt ?? new Date(),
-      relatedEntityType: "account",
-      relatedEntityId: account._id,
-    });
+    try {
+      const existingOpeningTx = await TransactionModel.findOne({
+        userId,
+        accountId: account._id,
+        type: "opening_balance",
+        deletedAt: null,
+      }).exec();
+
+      if (!existingOpeningTx) {
+        await TransactionModel.create({
+          userId,
+          accountId: account._id,
+          type: "opening_balance",
+          status: "posted",
+          amountPaise: openingBalancePaise,
+          amount: initialBalance,
+          currency: account.currency,
+          name: `Opening balance: ${account.name}`,
+          occurredAt: account.createdAt ?? new Date(),
+          relatedEntityType: "account",
+          relatedEntityId: account._id,
+        });
+      }
+    } catch (error) {
+      await FinancialAccountModel.deleteOne({ _id: account._id }).exec();
+      throw error;
+    }
   }
 
   return { account };
@@ -107,6 +124,7 @@ export async function updateAccount(
 
     if (deltaPaise !== 0) {
       const absPaise = Math.abs(deltaPaise);
+      const reasonPrefix = input.reason?.trim() ? `${input.reason.trim()} · ` : "";
       await TransactionModel.create({
         userId,
         accountId: existing._id,
@@ -121,7 +139,7 @@ export async function updateAccount(
         occurredAt: new Date(),
         relatedEntityType: "account",
         relatedEntityId: existing._id,
-        note: `Adjusted from ${fromPaise(currentPaise)} to ${fromPaise(targetPaise)}`,
+        note: `${reasonPrefix}Adjusted from ${fromPaise(currentPaise)} to ${fromPaise(targetPaise)}`,
       });
     }
     updates.balance = fromPaise(targetPaise);

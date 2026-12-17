@@ -57,6 +57,7 @@ export interface ComputedAccountView {
   bankName: string | null;
   last4: string | null;
   openingBalancePaise: number;
+  openingBalance: number;
   currentBalancePaise: number;
   ledgerBalancePaise?: number;
   reservedBalancePaise?: number;
@@ -153,7 +154,10 @@ export async function computeAccountsSummary(
     FinancialGoalModel.find({
       userId: userObjId,
       deletedAt: null,
-      status: { $ne: "archived" },
+      $or: [
+        { status: { $in: ["active", "completed"] } },
+        { status: "archived", keepReserved: true },
+      ],
     })
       .select("_id")
       .lean()
@@ -167,6 +171,7 @@ export async function computeAccountsSummary(
           {
             $match: {
               goalId: { $in: activeGoalIds },
+              status: { $ne: "voided" },
             },
           },
           {
@@ -248,7 +253,7 @@ export async function computeAccountsSummary(
         addDelta(accountId, amt, row.count);
       }
     }
-    // goal_allocation and goal_release are virtual reservations; they never alter ledger cash.
+    // goal_transfer_in, goal_transfer_out, goal_allocation, and goal_release are reservations; they never alter total ledger cash.
   }
 
   const accounts: ComputedAccountView[] = rawAccounts.map((acc) => {
@@ -281,6 +286,7 @@ export async function computeAccountsSummary(
       bankName: acc.bankName ?? null,
       last4: acc.last4 ?? null,
       openingBalancePaise,
+      openingBalance: fromPaise(openingBalancePaise),
       currentBalancePaise,
       ledgerBalancePaise: currentBalancePaise,
       reservedBalancePaise,
@@ -317,6 +323,9 @@ export async function computeAccountsSummary(
   const totalBalancePaise = balancesByCurrencyPaise[primaryCurrency] ?? 0;
   const totalReservedPaise = reservedByCurrencyPaise[primaryCurrency] ?? 0;
   const totalAvailableBalancePaise = totalBalancePaise - totalReservedPaise;
+  if (totalAvailableBalancePaise + totalReservedPaise !== totalBalancePaise) {
+    throw new Error("Balance invariant violated: availableBalance + goalReserved !== totalBalance");
+  }
 
   const liabilities = rawLiabilities.map((l) => {
     const outstandingPaise =

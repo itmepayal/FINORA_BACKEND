@@ -4,10 +4,17 @@ import {
   deleteBillHandler,
   getBillByIdHandler,
   getBillHistoryHandler,
+  getDeletedBillsHandler,
   getOverdueBillsHandler,
   getUpcomingBillsHandler,
   listBillsHandler,
   markBillPaidHandler,
+  pauseSubscriptionHandler,
+  resumeSubscriptionHandler,
+  cancelSubscriptionHandler,
+  restoreBillHandler,
+  snoozeBillHandler,
+  undoBillPaymentHandler,
   updateBillHandler,
 } from "../../controllers/bill.controller";
 import { authenticateJwt } from "../../middlewares/auth.middleware";
@@ -18,9 +25,11 @@ import {
 } from "../../validators";
 import { objectIdParamSchema } from "../../validators/account.validator";
 import {
+  cancelSubscriptionSchema,
   createBillSchema,
   listBillsQuerySchema,
   payBillSchema,
+  snoozeBillSchema,
   upcomingBillsQuerySchema,
   updateBillSchema,
 } from "../../validators/bill.validator";
@@ -94,6 +103,12 @@ billRouter.get(
   "/history",
   validateQueryParams(paginationQuerySchema),
   getBillHistoryHandler,
+);
+
+billRouter.get(
+  "/deleted",
+  validateQueryParams(paginationQuerySchema),
+  getDeletedBillsHandler,
 );
 
 /**
@@ -292,6 +307,44 @@ billRouter.post(
   validateRequestParams(objectIdParamSchema),
   validateRequestBody(payBillSchema),
   markBillPaidHandler,
+);
+
+billRouter.post(
+  "/:id/pause",
+  validateRequestParams(objectIdParamSchema),
+  pauseSubscriptionHandler,
+);
+
+billRouter.post(
+  "/:id/resume",
+  validateRequestParams(objectIdParamSchema),
+  resumeSubscriptionHandler,
+);
+
+billRouter.post(
+  "/:id/cancel",
+  validateRequestParams(objectIdParamSchema),
+  validateRequestBody(cancelSubscriptionSchema),
+  cancelSubscriptionHandler,
+);
+
+billRouter.post(
+  "/:id/restore",
+  validateRequestParams(objectIdParamSchema),
+  restoreBillHandler,
+);
+
+billRouter.post(
+  "/:id/snooze",
+  validateRequestParams(objectIdParamSchema),
+  validateRequestBody(snoozeBillSchema),
+  snoozeBillHandler,
+);
+
+billRouter.post(
+  "/:id/undo-payment",
+  validateRequestParams(objectIdParamSchema),
+  undoBillPaymentHandler,
 );
 
 /**

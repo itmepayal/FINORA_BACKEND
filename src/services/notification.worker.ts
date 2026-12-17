@@ -4,6 +4,7 @@ import {
   NotificationOutboxModel,
 } from "../models";
 import logger from "../config/logger.config";
+import { daysUntilDueIst, toIstDateKey } from "../utils/istDate";
 import {
   resolveCategoryTtlSeconds,
   sendPushToDevices,
@@ -114,53 +115,130 @@ export async function processPendingOutbox(batchSize = 25) {
   return { processed: pendingItems.length, sent, retried, dead };
 }
 
-export async function runScheduledBillReminders() {
-  const now = new Date();
-  const dayKey = now.toISOString().slice(0, 10);
-  const upcomingCutoff = new Date(now);
-  upcomingCutoff.setUTCDate(upcomingCutoff.getUTCDate() + 3);
+const MAX_OVERDUE_REMINDER_DAYS = 7;
 
-  const bills = await BillModel.find({
-    status: "upcoming",
-    deletedAt: null,
-    dueDate: { $lte: upcomingCutoff },
-  })
-    .limit(100)
-    .lean()
-    .exec();
-
+export async function runScheduledBillReminders(now: Date = new Date()) {
+  const todayKey = toIstDateKey(now);
+  const batchSize = 100;
+  let lastId: unknown = null;
+  let checkedBills = 0;
   let dispatched = 0;
-  for (const bill of bills) {
-    const dueKey = new Date(bill.dueDate).toISOString().slice(0, 10);
-    const isOverdue = dueKey < dayKey;
-    const isDueToday = dueKey === dayKey;
 
-    try {
-      const res = await dispatchNotification({
-        userId: String(bill.userId),
-        category: "bill",
-        title: isOverdue
-          ? `Overdue bill: ${bill.name}`
-          : isDueToday
-            ? `Bill due today: ${bill.name}`
-            : `Upcoming bill: ${bill.name}`,
-        body: `₹${bill.amount.toLocaleString("en-IN")} ${isOverdue ? "was due" : "is due"} on ${dueKey}.`,
-        route: "/screens/bills",
-        data: { billId: String(bill._id) },
-        idempotencyKey: `bill_reminder:${String(bill._id)}:${dayKey}`,
-      });
-      if (!res.deduplicated && !res.skippedByPreference) {
-        dispatched += 1;
-      }
-    } catch (err) {
-      logger.warn("Bill reminder dispatch error", {
-        billId: String(bill._id),
-        error: err instanceof Error ? err.message : "Unknown error",
-      });
+  while (true) {
+    const query: Record<string, unknown> = {
+      status: "upcoming",
+      deletedAt: null,
+      subscriptionStatus: { $nin: ["paused", "cancelled"] },
+    };
+    if (lastId) {
+      query._id = { $gt: lastId };
     }
+
+    const bills = await BillModel.find(query)
+      .sort({ _id: 1 })
+      .limit(batchSize)
+      .lean()
+      .exec();
+
+    if (bills.length === 0) break;
+    lastId = bills[bills.length - 1]._id;
+    checkedBills += bills.length;
+
+    for (const bill of bills) {
+      if (bill.snoozedUntil && new Date(bill.snoozedUntil).getTime() > now.getTime()) {
+        continue;
+      }
+
+      if (bill.trialEndsAt) {
+        const trialDate = new Date(bill.trialEndsAt);
+        const trialKey = trialDate.toISOString().slice(0, 10);
+        const daysToTrialEnd = daysUntilDueIst(trialDate, now);
+        const trialReminderDays =
+          typeof bill.reminderDays === "number" && bill.reminderDays >= 0
+            ? bill.reminderDays
+            : 3;
+        if (daysToTrialEnd >= 0 && daysToTrialEnd <= trialReminderDays) {
+          try {
+            const trialRes = await dispatchNotification({
+              userId: String(bill.userId),
+              category: "bill",
+              title: `Trial ending soon: ${bill.name}`,
+              body: `Your free trial ends on ${trialKey} (₹${bill.amount.toLocaleString("en-IN")}).`,
+              route: "/screens/bills",
+              data: { billId: String(bill._id) },
+              idempotencyKey: `bill_trial:${String(bill._id)}:${trialKey}`,
+            });
+            if (!trialRes.deduplicated && !trialRes.skippedByPreference) {
+              dispatched += 1;
+            }
+          } catch (err) {
+            logger.warn("Bill trial reminder dispatch error", {
+              billId: String(bill._id),
+              error: err instanceof Error ? err.message : "Unknown error",
+            });
+          }
+        }
+      }
+
+      const due = new Date(bill.dueDate);
+      const dueKey = due.toISOString().slice(0, 10);
+      const daysUntilDue = daysUntilDueIst(due, now);
+      const reminderDays =
+        typeof bill.reminderDays === "number" && bill.reminderDays >= 0
+          ? bill.reminderDays
+          : 3;
+
+      let reminderType: "upcoming" | "due_day" | "overdue" | null = null;
+      if (daysUntilDue < 0) {
+        if (Math.abs(daysUntilDue) <= MAX_OVERDUE_REMINDER_DAYS) {
+          reminderType = "overdue";
+        }
+      } else if (daysUntilDue === 0) {
+        reminderType = "due_day";
+      } else if (daysUntilDue <= reminderDays) {
+        reminderType = "upcoming";
+      }
+
+      if (!reminderType) continue;
+
+      const snoozeSuffix = bill.snoozedUntil
+        ? `:snoozed:${new Date(bill.snoozedUntil).toISOString().slice(0, 10)}`
+        : "";
+      const idempotencyKey =
+        reminderType === "overdue"
+          ? `bill_reminder:${String(bill._id)}:${dueKey}:overdue:${todayKey}`
+          : `bill_reminder:${String(bill._id)}:${dueKey}:${reminderType}${snoozeSuffix}`;
+
+      try {
+        const res = await dispatchNotification({
+          userId: String(bill.userId),
+          category: "bill",
+          title:
+            reminderType === "overdue"
+              ? `Overdue bill: ${bill.name}`
+              : reminderType === "due_day"
+                ? `Bill due today: ${bill.name}`
+                : `Upcoming bill: ${bill.name}`,
+          body: `₹${bill.amount.toLocaleString("en-IN")} ${reminderType === "overdue" ? "was due" : "is due"} on ${dueKey}.`,
+          route: "/screens/bills",
+          data: { billId: String(bill._id) },
+          idempotencyKey,
+        });
+        if (!res.deduplicated && !res.skippedByPreference) {
+          dispatched += 1;
+        }
+      } catch (err) {
+        logger.warn("Bill reminder dispatch error", {
+          billId: String(bill._id),
+          error: err instanceof Error ? err.message : "Unknown error",
+        });
+      }
+    }
+
+    if (bills.length < batchSize) break;
   }
 
-  return { checkedBills: bills.length, dispatched };
+  return { checkedBills, dispatched };
 }
 
 let outboxTimer: NodeJS.Timeout | null = null;
@@ -198,7 +276,7 @@ export function startNotificationWorker(): void {
       .finally(() => {
         billsRunning = false;
       });
-  }, 6 * 60 * 60 * 1000);
+  }, 60 * 60 * 1000);
   billReminderTimer.unref();
 
   logger.info("Notification background worker started");

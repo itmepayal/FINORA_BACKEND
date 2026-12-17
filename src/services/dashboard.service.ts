@@ -5,6 +5,7 @@ import {
   FinancialGoalModel,
   TransactionCategoryModel,
   TransactionModel,
+  UserPreferencesModel,
 } from "../models";
 import {
   computeAccountsSummary,
@@ -13,30 +14,15 @@ import {
 } from "./accountBalance.service";
 import { getBudgetSummary } from "./budget.service";
 import {
+  getIstMonthBounds,
+  isOverdueIst,
+  startOfIstTodayUtcCalendar,
+} from "../utils/istDate";
+import { buildUnpaidBillFilter } from "./billQueries";
+import {
   DashboardCashflowQuery,
   DashboardOverviewQuery,
 } from "../validators/dashboard.validator";
-
-function resolveMonthBounds(month?: string): {
-  monthKey: string;
-  start: Date;
-  end: Date;
-} {
-  const now = new Date();
-  let year = now.getUTCFullYear();
-  let monthIdx = now.getUTCMonth();
-
-  if (month) {
-    const [y, m] = month.split("-").map(Number);
-    year = y;
-    monthIdx = m - 1;
-  }
-
-  const start = new Date(Date.UTC(year, monthIdx, 1, 0, 0, 0, 0));
-  const end = new Date(Date.UTC(year, monthIdx + 1, 0, 23, 59, 59, 999));
-  const monthKey = `${year}-${String(monthIdx + 1).padStart(2, "0")}`;
-  return { monthKey, start, end };
-}
 
 export async function getDashboardOverview(
   userId: string,
@@ -45,15 +31,18 @@ export async function getDashboardOverview(
   const userObjId = new Types.ObjectId(userId);
   const recentLimit = Number(query.recentLimit) || 5;
   const upcomingDays = Number(query.upcomingDays) || 7;
-  const { monthKey, start, end } = resolveMonthBounds(query.month);
-
   const now = new Date();
-  const todayStart = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  const { monthKey, start, end, remainingDaysInMonth } = getIstMonthBounds(
+    query.month,
+    now,
   );
+
+  const todayStart = startOfIstTodayUtcCalendar(now);
   const upcomingCutoff = new Date(todayStart);
   upcomingCutoff.setUTCDate(upcomingCutoff.getUTCDate() + upcomingDays);
   upcomingCutoff.setUTCHours(23, 59, 59, 999);
+  const billHorizonEnd =
+    upcomingCutoff.getTime() > end.getTime() ? upcomingCutoff : end;
 
   const [
     accountsSummary,
@@ -61,8 +50,9 @@ export async function getDashboardOverview(
     recentTransactions,
     budgetSummary,
     goals,
-    upcomingBillsRaw,
+    unpaidBillsRaw,
     unreadNotificationsCount,
+    userPreferences,
   ] = await Promise.all([
     computeAccountsSummary(userId, false),
     TransactionModel.find({
@@ -88,16 +78,20 @@ export async function getDashboardOverview(
       .lean()
       .exec(),
     getBudgetSummary(userId, { month: monthKey }),
-    FinancialGoalModel.find({ userId: userObjId, deletedAt: null })
-      .select("targetAmount targetPaise savedAmount savedPaise status")
+    FinancialGoalModel.find({
+      userId: userObjId,
+      deletedAt: null,
+      $or: [
+        { status: { $in: ["active", "completed"] } },
+        { status: "archived", keepReserved: true },
+      ],
+    })
+      .select("targetAmount targetPaise savedAmount savedPaise status keepReserved")
       .lean()
       .exec(),
-    BillModel.find({
-      userId: userObjId,
-      status: "upcoming",
-      deletedAt: null,
-      dueDate: { $lte: upcomingCutoff },
-    })
+    BillModel.find(
+      buildUnpaidBillFilter(userObjId, { dueDate: { $lte: billHorizonEnd } }),
+    )
       .sort({ dueDate: 1 })
       .select("_id name amount amountPaise dueDate isSubscription recurrence")
       .lean()
@@ -106,6 +100,10 @@ export async function getDashboardOverview(
       userId: userObjId,
       readAt: null,
     }).exec(),
+    UserPreferencesModel.findOne({ userId: userObjId })
+      .select("minBuffer minBufferPaise")
+      .lean()
+      .exec(),
   ]);
 
   let totalIncomePaise = 0;
@@ -129,7 +127,71 @@ export async function getDashboardOverview(
   const netCashflowPaise = totalIncomePaise - totalExpensePaise;
   const availablePaise =
     accountsSummary.totalAvailableBalancePaise ?? accountsSummary.totalBalancePaise;
-  const safeToSpendTodayPaise = Math.max(0, availablePaise - totalExpensePaise);
+
+  let overdueUnpaidBillsPaise = 0;
+  let upcomingBillsDueThisMonthPaise = 0;
+  let upcomingTotalPaise = 0;
+  let overdueCount = 0;
+  const upcomingItems: Array<{
+    _id: string;
+    name: string;
+    amount: number;
+    amountPaise: number;
+    dueDate: string;
+    isOverdue: boolean;
+    isSubscription: boolean;
+    recurrence: string;
+  }> = [];
+
+  for (const b of unpaidBillsRaw) {
+    const amountPaise =
+      typeof b.amountPaise === "number" && b.amountPaise > 0
+        ? b.amountPaise
+        : toPaise(Number(b.amount ?? 0));
+    const due = new Date(b.dueDate);
+    const isOverdue = isOverdueIst(due, "upcoming", now);
+
+    if (isOverdue) {
+      overdueUnpaidBillsPaise += amountPaise;
+    } else if (due.getTime() <= end.getTime()) {
+      upcomingBillsDueThisMonthPaise += amountPaise;
+    }
+
+    if (due.getTime() <= upcomingCutoff.getTime()) {
+      upcomingTotalPaise += amountPaise;
+      if (isOverdue) overdueCount += 1;
+      upcomingItems.push({
+        _id: String(b._id),
+        name: b.name,
+        amount: fromPaise(amountPaise),
+        amountPaise,
+        dueDate: due.toISOString(),
+        isOverdue,
+        isSubscription: Boolean(b.isSubscription),
+        recurrence: b.recurrence,
+      });
+    }
+  }
+
+  const hasCustomBuffer =
+    typeof userPreferences?.minBufferPaise === "number" &&
+    userPreferences.minBufferPaise >= 0;
+  const minBufferPaise = hasCustomBuffer
+    ? Math.round(userPreferences!.minBufferPaise!)
+    : typeof userPreferences?.minBuffer === "number" && userPreferences.minBuffer >= 0
+      ? toPaise(userPreferences.minBuffer)
+      : Math.round(totalIncomePaise * 0.1);
+
+  const safeToSpendTodayPaise = Math.max(
+    0,
+    Math.round(
+      (availablePaise -
+        overdueUnpaidBillsPaise -
+        upcomingBillsDueThisMonthPaise -
+        minBufferPaise) /
+        remainingDaysInMonth,
+    ),
+  );
 
   const catIds = Array.from(categorySpendMap.keys())
     .filter((id) => Types.ObjectId.isValid(id))
@@ -187,27 +249,7 @@ export async function getDashboardOverview(
     else if (g.status === "active") activeGoals += 1;
   }
 
-  let upcomingTotalPaise = 0;
-  let overdueCount = 0;
-  const upcomingItems = upcomingBillsRaw.map((b) => {
-    const amountPaise =
-      typeof b.amountPaise === "number" && b.amountPaise > 0
-        ? b.amountPaise
-        : toPaise(Number(b.amount ?? 0));
-    upcomingTotalPaise += amountPaise;
-    const isOverdue = new Date(b.dueDate).getTime() < todayStart.getTime();
-    if (isOverdue) overdueCount += 1;
-    return {
-      _id: String(b._id),
-      name: b.name,
-      amount: fromPaise(amountPaise),
-      amountPaise,
-      dueDate: new Date(b.dueDate).toISOString(),
-      isOverdue,
-      isSubscription: Boolean(b.isSubscription),
-      recurrence: b.recurrence,
-    };
-  });
+  // upcomingTotalPaise, overdueCount, and upcomingItems already computed from unpaidBillsRaw above
 
   return {
     accounts: {
@@ -238,6 +280,20 @@ export async function getDashboardOverview(
       netCashflowPaise,
       safeToSpendToday: fromPaise(safeToSpendTodayPaise),
       safeToSpendTodayPaise,
+      safeToSpendBreakdown: {
+        availableBalance: fromPaise(availablePaise),
+        availableBalancePaise: availablePaise,
+        overdueUnpaidBills: fromPaise(overdueUnpaidBillsPaise),
+        overdueUnpaidBillsPaise,
+        upcomingBillsDueThisMonth: fromPaise(upcomingBillsDueThisMonthPaise),
+        upcomingBillsDueThisMonthPaise,
+        minBuffer: fromPaise(minBufferPaise),
+        minBufferPaise,
+        isCustomBuffer: hasCustomBuffer || (typeof userPreferences?.minBuffer === "number" && userPreferences.minBuffer >= 0),
+        remainingDaysInMonth,
+        safeToSpendToday: fromPaise(safeToSpendTodayPaise),
+        safeToSpendTodayPaise,
+      },
     },
     recentTransactions,
     spendingBreakdown,

@@ -36,8 +36,12 @@ interface CategoryRef {
 export interface BudgetProgressView {
   _id: string;
   userId: string;
+  scopeType: "categories" | "all";
+  needsScopeSelection: boolean;
   categoryId: string | null;
+  categoryIds: string[];
   category: CategoryRef | null;
+  categories: CategoryRef[];
   name: string | null;
   limitAmount: number;
   limitPaise: number;
@@ -62,9 +66,77 @@ export interface BudgetProgressView {
   updatedAt: string;
 }
 
-function resolveBudgetWindow(
+const DEFAULT_TZ_OFFSET_MINUTES = 330;
+
+function toLocalParts(date: Date, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MINUTES) {
+  const shifted = new Date(date.getTime() + tzOffsetMinutes * 60 * 1000);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth(),
+    day: shifted.getUTCDate(),
+    dayOfWeek: shifted.getUTCDay(),
+  };
+}
+
+function localBoundaryToUtc(
+  year: number,
+  monthIndex: number,
+  day: number,
+  endOfDay = false,
+  tzOffsetMinutes = DEFAULT_TZ_OFFSET_MINUTES,
+): Date {
+  const utcMs = endOfDay
+    ? Date.UTC(year, monthIndex, day, 23, 59, 59, 999)
+    : Date.UTC(year, monthIndex, day, 0, 0, 0, 0);
+  return new Date(utcMs - tzOffsetMinutes * 60 * 1000);
+}
+
+export function resolveEffectiveScope(raw: {
+  scopeType?: string | null;
+  categoryId?: unknown;
+  categoryIds?: unknown[];
+}): {
+  scopeType: "categories" | "all";
+  categoryIds: string[];
+  needsScopeSelection: boolean;
+} {
+  const rawIds = Array.isArray(raw.categoryIds)
+    ? raw.categoryIds.map((id) => String(id)).filter(Boolean)
+    : [];
+  const legacyId = raw.categoryId ? String(raw.categoryId) : null;
+  const mergedIds = Array.from(
+    new Set([...rawIds, ...(legacyId ? [legacyId] : [])]),
+  );
+
+  if (raw.scopeType === "all") {
+    return { scopeType: "all", categoryIds: [], needsScopeSelection: false };
+  }
+  if (raw.scopeType === "categories") {
+    return {
+      scopeType: "categories",
+      categoryIds: mergedIds,
+      needsScopeSelection: mergedIds.length === 0,
+    };
+  }
+  if (mergedIds.length > 0) {
+    return {
+      scopeType: "categories",
+      categoryIds: mergedIds,
+      needsScopeSelection: false,
+    };
+  }
+  return {
+    scopeType: "all",
+    categoryIds: [],
+    needsScopeSelection: true,
+  };
+}
+
+export function resolveBudgetWindow(
   budget: Pick<IBudget, "period" | "startDate" | "endDate">,
   monthOverride?: string,
+  referenceNow: Date = new Date(),
+  tzOffsetMinutes: number = DEFAULT_TZ_OFFSET_MINUTES,
 ): BudgetWindow {
   if (budget.period === "custom" && budget.startDate && budget.endDate) {
     const start = new Date(budget.startDate);
@@ -76,50 +148,53 @@ function resolveBudgetWindow(
     };
   }
 
-  const now = new Date();
+  const parts = toLocalParts(referenceNow, tzOffsetMinutes);
 
   if (budget.period === "weekly") {
-    const utcDay = now.getUTCDay();
-    const diffToMonday = utcDay === 0 ? -6 : 1 - utcDay;
-    const start = new Date(
-      Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate() + diffToMonday,
-        0,
-        0,
-        0,
-        0,
-      ),
+    const diffToMonday = parts.dayOfWeek === 0 ? -6 : 1 - parts.dayOfWeek;
+    const start = localBoundaryToUtc(
+      parts.year,
+      parts.month,
+      parts.day + diffToMonday,
+      false,
+      tzOffsetMinutes,
     );
-    const end = new Date(
-      Date.UTC(
-        start.getUTCFullYear(),
-        start.getUTCMonth(),
-        start.getUTCDate() + 6,
-        23,
-        59,
-        59,
-        999,
-      ),
+    const end = localBoundaryToUtc(
+      parts.year,
+      parts.month,
+      parts.day + diffToMonday + 6,
+      true,
+      tzOffsetMinutes,
     );
-    return { start, end, windowKey: `weekly:${start.toISOString().slice(0, 10)}` };
+    const startParts = toLocalParts(start, tzOffsetMinutes);
+    const weekKey = `${startParts.year}-${String(startParts.month + 1).padStart(2, "0")}-${String(startParts.day).padStart(2, "0")}`;
+    return { start, end, windowKey: `weekly:${weekKey}` };
   }
 
   if (budget.period === "quarterly") {
-    const year = now.getUTCFullYear();
-    const quarter = Math.floor(now.getUTCMonth() / 3);
+    const quarter = Math.floor(parts.month / 3);
     const startMonth = quarter * 3;
-    const start = new Date(Date.UTC(year, startMonth, 1, 0, 0, 0, 0));
-    const end = new Date(Date.UTC(year, startMonth + 3, 0, 23, 59, 59, 999));
-    return { start, end, windowKey: `${year}-Q${quarter + 1}` };
+    const start = localBoundaryToUtc(
+      parts.year,
+      startMonth,
+      1,
+      false,
+      tzOffsetMinutes,
+    );
+    const end = localBoundaryToUtc(
+      parts.year,
+      startMonth + 3,
+      0,
+      true,
+      tzOffsetMinutes,
+    );
+    return { start, end, windowKey: `${parts.year}-Q${quarter + 1}` };
   }
 
   if (budget.period === "yearly") {
-    const year = now.getUTCFullYear();
-    const start = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
-    const end = new Date(Date.UTC(year, 12, 0, 23, 59, 59, 999));
-    return { start, end, windowKey: `${year}` };
+    const start = localBoundaryToUtc(parts.year, 0, 1, false, tzOffsetMinutes);
+    const end = localBoundaryToUtc(parts.year, 12, 0, true, tzOffsetMinutes);
+    return { start, end, windowKey: `${parts.year}` };
   }
 
   let year: number;
@@ -129,12 +204,18 @@ function resolveBudgetWindow(
     year = y;
     monthIndex = m - 1;
   } else {
-    year = now.getUTCFullYear();
-    monthIndex = now.getUTCMonth();
+    year = parts.year;
+    monthIndex = parts.month;
   }
 
-  const start = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0, 0));
-  const end = new Date(Date.UTC(year, monthIndex + 1, 0, 23, 59, 59, 999));
+  const start = localBoundaryToUtc(year, monthIndex, 1, false, tzOffsetMinutes);
+  const end = localBoundaryToUtc(
+    year,
+    monthIndex + 1,
+    0,
+    true,
+    tzOffsetMinutes,
+  );
   return {
     start,
     end,
@@ -170,11 +251,7 @@ async function ensureCategoryAccessible(
   }
 }
 
-async function writeAuditLog(
-  userId: string,
-  action: string,
-  budgetId: string,
-) {
+async function writeAuditLog(userId: string, action: string, budgetId: string) {
   await AuditLogModel.create({
     userId: new Types.ObjectId(userId),
     action,
@@ -195,7 +272,8 @@ async function syncThresholdNotifications(
     if (!view.isActive) continue;
 
     const windowKey = windowKeys[i];
-    const prevKey = (raw.notifiedWindowKey as string | null | undefined) ?? null;
+    const prevKey =
+      (raw.notifiedWindowKey as string | null | undefined) ?? null;
     const prevNotified =
       prevKey === windowKey && Array.isArray(raw.notifiedThresholds)
         ? (raw.notifiedThresholds as number[])
@@ -229,7 +307,10 @@ async function syncThresholdNotifications(
       prevKey !== windowKey
     ) {
       await BudgetModel.updateOne(
-        { _id: new Types.ObjectId(view._id), userId: new Types.ObjectId(userId) },
+        {
+          _id: new Types.ObjectId(view._id),
+          userId: new Types.ObjectId(userId),
+        },
         {
           $set: {
             notifiedWindowKey: windowKey,
@@ -248,18 +329,40 @@ async function enrichBudgetsWithProgress(
   budgets: Array<Record<string, unknown>>,
   monthOverride?: string,
   syncAlerts = false,
-): Promise<BudgetProgressView[]> {
-  if (budgets.length === 0) return [];
+  tzOffsetMinutes: number = DEFAULT_TZ_OFFSET_MINUTES,
+): Promise<{
+  enriched: BudgetProgressView[];
+  eligibleTransactions: Array<{
+    _id: Types.ObjectId;
+    type: string;
+    categoryId?: Types.ObjectId | null;
+    amountPaise?: number;
+    amount?: number;
+    occurredAt: Date;
+  }>;
+  windows: BudgetWindow[];
+}> {
+  if (budgets.length === 0) {
+    return { enriched: [], eligibleTransactions: [], windows: [] };
+  }
 
   const userObjId = new Types.ObjectId(userId);
-  const categoryIds = budgets
-    .map((b) => b.categoryId)
-    .filter((id): id is Types.ObjectId => Boolean(id));
+  const scopes = budgets.map((b) =>
+    resolveEffectiveScope({
+      scopeType: (b.scopeType as string | null | undefined) ?? null,
+      categoryId: b.categoryId,
+      categoryIds: Array.isArray(b.categoryIds) ? b.categoryIds : undefined,
+    }),
+  );
+
+  const allCategoryObjectIds = Array.from(
+    new Set(scopes.flatMap((s) => s.categoryIds)),
+  ).map((id) => new Types.ObjectId(id));
 
   const categories =
-    categoryIds.length > 0
+    allCategoryObjectIds.length > 0
       ? await TransactionCategoryModel.find({
-          _id: { $in: categoryIds },
+          _id: { $in: allCategoryObjectIds },
           deletedAt: null,
         })
           .select("_id name icon kind")
@@ -285,26 +388,30 @@ async function enrichBudgetsWithProgress(
         endDate: (b.endDate as Date | null | undefined) ?? null,
       },
       monthOverride,
+      new Date(),
+      tzOffsetMinutes,
     ),
   );
 
   const minStart = new Date(Math.min(...windows.map((w) => w.start.getTime())));
   const maxEnd = new Date(Math.max(...windows.map((w) => w.end.getTime())));
 
-  // Strictly aggregate expense transactions only (exclude income, transfers, soft-deleted)
   const expenses = await TransactionModel.find({
     userId: userObjId,
-    type: "expense",
+    type: { $in: ["expense", "refund"] },
+    status: { $nin: ["pending", "voided"] },
     deletedAt: null,
     occurredAt: { $gte: minStart, $lte: maxEnd },
   })
-    .select("categoryId amountPaise amount occurredAt")
+    .select("_id type categoryId amountPaise amount occurredAt")
     .lean()
     .exec();
 
   const enriched: BudgetProgressView[] = budgets.map((b, idx) => {
     const win = windows[idx];
-    const catId = b.categoryId ? String(b.categoryId) : null;
+    const scope = scopes[idx];
+    const scopeCategorySet = new Set(scope.categoryIds);
+    const primaryCatId = scope.categoryIds[0] ?? null;
     const limitPaise =
       typeof b.limitPaise === "number" && b.limitPaise > 0
         ? b.limitPaise
@@ -314,13 +421,23 @@ async function enrichBudgetsWithProgress(
     for (const tx of expenses) {
       const txTime = new Date(tx.occurredAt).getTime();
       if (txTime < win.start.getTime() || txTime > win.end.getTime()) continue;
-      if (catId && String(tx.categoryId) !== catId) continue;
+      if (
+        scope.scopeType === "categories" &&
+        !scopeCategorySet.has(String(tx.categoryId ?? ""))
+      ) {
+        continue;
+      }
       const txPaise =
         typeof tx.amountPaise === "number" && tx.amountPaise > 0
           ? tx.amountPaise
           : toPaise(Number(tx.amount ?? 0));
-      spentPaise += txPaise;
+      if (tx.type === "refund") {
+        spentPaise -= txPaise;
+      } else {
+        spentPaise += txPaise;
+      }
     }
+    spentPaise = Math.max(0, spentPaise);
 
     const remainingPaise = limitPaise - spentPaise;
     const overspentPaise = remainingPaise < 0 ? Math.abs(remainingPaise) : 0;
@@ -340,12 +457,19 @@ async function enrichBudgetsWithProgress(
       utilizationPercent,
       alertThresholdPercent,
     );
+    const resolvedCategories = scope.categoryIds
+      .map((id) => categoryMap.get(id))
+      .filter((c): c is CategoryRef => Boolean(c));
 
     return {
       _id: String(b._id),
       userId: String(b.userId),
-      categoryId: catId,
-      category: catId ? categoryMap.get(catId) ?? null : null,
+      scopeType: scope.scopeType,
+      needsScopeSelection: scope.needsScopeSelection,
+      categoryId: primaryCatId,
+      categoryIds: scope.categoryIds,
+      category: primaryCatId ? (categoryMap.get(primaryCatId) ?? null) : null,
+      categories: resolvedCategories,
       name: (b.name as string | null | undefined) ?? null,
       limitAmount: fromPaise(limitPaise),
       limitPaise,
@@ -364,7 +488,9 @@ async function enrichBudgetsWithProgress(
       isActive: b.isActive !== false,
       windowStart: win.start.toISOString(),
       windowEnd: win.end.toISOString(),
-      startDate: b.startDate ? new Date(b.startDate as Date).toISOString() : null,
+      startDate: b.startDate
+        ? new Date(b.startDate as Date).toISOString()
+        : null,
       endDate: b.endDate ? new Date(b.endDate as Date).toISOString() : null,
       createdAt: new Date((b.createdAt as Date) ?? Date.now()).toISOString(),
       updatedAt: new Date((b.updatedAt as Date) ?? Date.now()).toISOString(),
@@ -380,22 +506,52 @@ async function enrichBudgetsWithProgress(
     );
   }
 
-  return enriched;
+  return {
+    enriched,
+    eligibleTransactions: expenses as Array<{
+      _id: Types.ObjectId;
+      type: string;
+      categoryId?: Types.ObjectId | null;
+      amountPaise?: number;
+      amount?: number;
+      occurredAt: Date;
+    }>,
+    windows,
+  };
 }
 
 export async function createBudget(userId: string, input: CreateBudgetInput) {
-  if (input.categoryId) {
-    await ensureCategoryAccessible(userId, input.categoryId);
-  }
+  const scopeType =
+    input.scopeType ?? (input.categoryId ? "categories" : "all");
+  const rawCategoryIds =
+    scopeType === "all"
+      ? []
+      : Array.from(
+          new Set([
+            ...(input.categoryIds ?? []),
+            ...(input.categoryId ? [input.categoryId] : []),
+          ]),
+        );
+
+  await Promise.all(
+    rawCategoryIds.map((catId) => ensureCategoryAccessible(userId, catId)),
+  );
 
   const limitPaise = toPaise(input.limitAmount);
   const limitAmount = fromPaise(limitPaise);
-  const sortedThresholds = [...new Set(input.alertThresholds)].sort((a, b) => a - b);
+  const sortedThresholds = [...new Set(input.alertThresholds)].sort(
+    (a, b) => a - b,
+  );
 
   try {
     const created = await BudgetModel.create({
       userId: new Types.ObjectId(userId),
-      categoryId: input.categoryId ? new Types.ObjectId(input.categoryId) : null,
+      scopeType,
+      categoryId:
+        rawCategoryIds.length === 1
+          ? new Types.ObjectId(rawCategoryIds[0])
+          : null,
+      categoryIds: rawCategoryIds.map((id) => new Types.ObjectId(id)),
       name: input.name ?? null,
       limitAmount,
       limitPaise,
@@ -410,10 +566,10 @@ export async function createBudget(userId: string, input: CreateBudgetInput) {
 
     await writeAuditLog(userId, "BUDGET_CREATED", String(created._id));
 
-    const [budget] = await enrichBudgetsWithProgress(userId, [
+    const { enriched } = await enrichBudgetsWithProgress(userId, [
       created.toObject() as unknown as Record<string, unknown>,
     ]);
-    return { budget };
+    return { budget: enriched[0] };
   } catch (err) {
     if ((err as { code?: number })?.code === 11000) {
       throw new ApiError(
@@ -432,7 +588,8 @@ export async function listBudgets(userId: string, query: ListBudgetsQuery) {
     deletedAt: null,
   };
   if (query.period) filter.period = query.period;
-  if (query.categoryId) filter.categoryId = new Types.ObjectId(query.categoryId);
+  if (query.categoryId)
+    filter.categoryId = new Types.ObjectId(query.categoryId);
   if (typeof query.isActive === "boolean") filter.isActive = query.isActive;
 
   const rawBudgets = await BudgetModel.find(filter)
@@ -440,9 +597,12 @@ export async function listBudgets(userId: string, query: ListBudgetsQuery) {
     .lean()
     .exec();
 
-  let enriched = await enrichBudgetsWithProgress(
+  let { enriched } = await enrichBudgetsWithProgress(
     userId,
     rawBudgets as unknown as Array<Record<string, unknown>>,
+    undefined,
+    false,
+    query.tzOffsetMinutes ?? DEFAULT_TZ_OFFSET_MINUTES,
   );
 
   if (query.status) {
@@ -493,21 +653,26 @@ export async function getBudgetById(userId: string, budgetId: string) {
     throw ApiError.notFound("Budget not found", "BUDGET_NOT_FOUND");
   }
 
-  const [budget] = await enrichBudgetsWithProgress(userId, [
+  const { enriched } = await enrichBudgetsWithProgress(userId, [
     raw as unknown as Record<string, unknown>,
   ]);
+  const budget = enriched[0];
 
+  const scope = resolveEffectiveScope(raw);
   const txFilter: Record<string, unknown> = {
     userId: new Types.ObjectId(userId),
-    type: "expense",
+    type: { $in: ["expense", "refund"] },
+    status: { $nin: ["pending", "voided"] },
     deletedAt: null,
     occurredAt: {
       $gte: new Date(budget.windowStart),
       $lte: new Date(budget.windowEnd),
     },
   };
-  if (budget.categoryId) {
-    txFilter.categoryId = new Types.ObjectId(budget.categoryId);
+  if (scope.scopeType === "categories") {
+    txFilter.categoryId = {
+      $in: scope.categoryIds.map((id) => new Types.ObjectId(id)),
+    };
   }
 
   const recentTransactions = await TransactionModel.find(txFilter)
@@ -533,12 +698,13 @@ export async function getBudgetProgress(userId: string, budgetId: string) {
     throw ApiError.notFound("Budget not found", "BUDGET_NOT_FOUND");
   }
 
-  const [budget] = await enrichBudgetsWithProgress(
+  const { enriched } = await enrichBudgetsWithProgress(
     userId,
     [raw as unknown as Record<string, unknown>],
     undefined,
     true,
   );
+  const budget = enriched[0];
 
   const startMs = new Date(budget.windowStart).getTime();
   const endMs = new Date(budget.windowEnd).getTime();
@@ -547,7 +713,10 @@ export async function getBudgetProgress(userId: string, budgetId: string) {
   const totalDays = Math.max(1, Math.ceil((endMs - startMs) / msPerDay));
   const elapsedDays = Math.max(
     1,
-    Math.min(totalDays, Math.ceil((Math.max(nowMs, startMs) - startMs) / msPerDay)),
+    Math.min(
+      totalDays,
+      Math.ceil((Math.max(nowMs, startMs) - startMs) / msPerDay),
+    ),
   );
   const dailyAveragePaise = Math.round(budget.spentPaise / elapsedDays);
   const nextThreshold =
@@ -615,20 +784,26 @@ export async function getBudgetTransactions(
   });
 
   const effectiveStart = query.startDate
-    ? new Date(Math.max(win.start.getTime(), new Date(query.startDate).getTime()))
+    ? new Date(
+        Math.max(win.start.getTime(), new Date(query.startDate).getTime()),
+      )
     : win.start;
   const effectiveEnd = query.endDate
     ? new Date(Math.min(win.end.getTime(), new Date(query.endDate).getTime()))
     : win.end;
 
+  const scope = resolveEffectiveScope(raw);
   const filter: Record<string, unknown> = {
     userId: new Types.ObjectId(userId),
-    type: "expense",
+    type: { $in: ["expense", "refund"] },
+    status: { $nin: ["pending", "voided"] },
     deletedAt: null,
     occurredAt: { $gte: effectiveStart, $lte: effectiveEnd },
   };
-  if (raw.categoryId) {
-    filter.categoryId = raw.categoryId;
+  if (scope.scopeType === "categories") {
+    filter.categoryId = {
+      $in: scope.categoryIds.map((id) => new Types.ObjectId(id)),
+    };
   }
 
   const sortDir = query.sortOrder === "asc" ? 1 : -1;
@@ -639,7 +814,9 @@ export async function getBudgetTransactions(
       .sort({ occurredAt: sortDir, _id: sortDir })
       .skip(skip)
       .limit(query.limit)
-      .select("_id name amount amountPaise currency type occurredAt categoryId accountId note")
+      .select(
+        "_id name amount amountPaise currency type occurredAt categoryId accountId note",
+      )
       .lean()
       .exec(),
     TransactionModel.countDocuments(filter).exec(),
@@ -669,15 +846,39 @@ export async function updateBudget(
     throw ApiError.notFound("Budget not found", "BUDGET_NOT_FOUND");
   }
 
-  if (input.categoryId) {
-    await ensureCategoryAccessible(userId, input.categoryId);
-  }
-
   const updates: Record<string, unknown> = {};
-  if (input.categoryId !== undefined) {
-    updates.categoryId = input.categoryId
-      ? new Types.ObjectId(input.categoryId)
-      : null;
+  const nextScopeType =
+    input.scopeType ??
+    (input.categoryIds !== undefined
+      ? "categories"
+      : input.categoryId !== undefined
+        ? input.categoryId
+          ? "categories"
+          : "all"
+        : undefined);
+
+  if (nextScopeType === "all") {
+    updates.scopeType = "all";
+    updates.categoryId = null;
+    updates.categoryIds = [];
+  } else if (
+    nextScopeType === "categories" ||
+    input.categoryIds !== undefined ||
+    input.categoryId !== undefined
+  ) {
+    const nextIds = Array.from(
+      new Set([
+        ...(input.categoryIds ?? []),
+        ...(input.categoryId ? [input.categoryId] : []),
+      ]),
+    );
+    await Promise.all(
+      nextIds.map((catId) => ensureCategoryAccessible(userId, catId)),
+    );
+    updates.scopeType = "categories";
+    updates.categoryId =
+      nextIds.length === 1 ? new Types.ObjectId(nextIds[0]) : null;
+    updates.categoryIds = nextIds.map((id) => new Types.ObjectId(id));
   }
   if (input.name !== undefined) updates.name = input.name;
   if (input.limitAmount !== undefined) {
@@ -735,10 +936,10 @@ export async function updateBudget(
 
     await writeAuditLog(userId, "BUDGET_UPDATED", budgetId);
 
-    const [budget] = await enrichBudgetsWithProgress(userId, [
+    const { enriched } = await enrichBudgetsWithProgress(userId, [
       updated as unknown as Record<string, unknown>,
     ]);
-    return { budget };
+    return { budget: enriched[0] };
   } catch (err) {
     if ((err as { code?: number })?.code === 11000) {
       throw new ApiError(
@@ -787,23 +988,68 @@ export async function getBudgetSummary(
     .lean()
     .exec();
 
-  const budgets = await enrichBudgetsWithProgress(
+  const {
+    enriched: budgets,
+    eligibleTransactions,
+    windows,
+  } = await enrichBudgetsWithProgress(
     userId,
     rawBudgets as unknown as Array<Record<string, unknown>>,
     query.month,
     true,
+    query.tzOffsetMinutes ?? DEFAULT_TZ_OFFSET_MINUTES,
   );
 
   const activeBudgetsList = budgets.filter((b) => b.isActive);
-  const overallBudget = activeBudgetsList.find((b) => b.categoryId === null);
-  const categoryBudgets = activeBudgetsList.filter((b) => b.categoryId !== null);
+  const overallBudget = activeBudgetsList.find((b) => b.scopeType === "all");
+  const categoryBudgets = activeBudgetsList.filter(
+    (b) => b.scopeType === "categories",
+  );
 
-  const totalBudgetPaise = overallBudget
-    ? overallBudget.limitPaise
-    : categoryBudgets.reduce((sum, b) => sum + b.limitPaise, 0);
-  const totalSpentPaise = overallBudget
-    ? overallBudget.spentPaise
-    : categoryBudgets.reduce((sum, b) => sum + b.spentPaise, 0);
+  let totalBudgetPaise = 0;
+  let totalSpentPaise = 0;
+
+  if (overallBudget) {
+    totalBudgetPaise = overallBudget.limitPaise;
+    totalSpentPaise = overallBudget.spentPaise;
+  } else {
+    totalBudgetPaise = categoryBudgets.reduce(
+      (sum, b) => sum + b.limitPaise,
+      0,
+    );
+    const seenTxIds = new Set<string>();
+    const activeCatBudgetEntries = budgets
+      .map((b, idx) => ({ budget: b, win: windows[idx] }))
+      .filter(
+        (entry) =>
+          entry.budget.isActive && entry.budget.scopeType === "categories",
+      );
+
+    for (const tx of eligibleTransactions) {
+      const txId = tx._id ? String(tx._id) : "";
+      if (txId && seenTxIds.has(txId)) continue;
+      const txTime = new Date(tx.occurredAt).getTime();
+      const txCatId = tx.categoryId ? String(tx.categoryId) : "";
+      const matchesAny = activeCatBudgetEntries.some(
+        ({ budget, win }) =>
+          txTime >= win.start.getTime() &&
+          txTime <= win.end.getTime() &&
+          budget.categoryIds.includes(txCatId),
+      );
+      if (!matchesAny) continue;
+      if (txId) seenTxIds.add(txId);
+      const txPaise =
+        typeof tx.amountPaise === "number" && tx.amountPaise > 0
+          ? tx.amountPaise
+          : toPaise(Number(tx.amount ?? 0));
+      if (tx.type === "refund") {
+        totalSpentPaise -= txPaise;
+      } else {
+        totalSpentPaise += txPaise;
+      }
+    }
+    totalSpentPaise = Math.max(0, totalSpentPaise);
+  }
   const totalRemainingPaise = totalBudgetPaise - totalSpentPaise;
   const overallUtilizationPercent =
     totalBudgetPaise > 0

@@ -16,27 +16,60 @@ const isoDateString = z
   .datetime({ offset: true })
   .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/));
 
-const recurrenceEnum = z.enum(["monthly", "weekly", "yearly", "once"]);
+export const MAX_BILL_REMINDER_DAYS = 60;
 
-export const createBillSchema = z.object({
-  name: z.string().trim().min(1, "Bill name is required").max(120),
-  amount: positiveMoneySchema,
-  currency: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
-    .default("INR"),
-  dueDate: isoDateString,
-  recurrence: recurrenceEnum.default("monthly"),
-  isSubscription: z.boolean().default(false),
-  reminderDays: z.number().int().min(0).max(60).default(3),
-  accountId: z
-    .string()
-    .regex(objectIdRegex, "Invalid accountId format")
-    .nullable()
-    .optional(),
-});
+const recurrenceEnum = z.enum([
+  "monthly",
+  "weekly",
+  "biweekly",
+  "quarterly",
+  "half_yearly",
+  "yearly",
+  "custom",
+  "once",
+]);
+
+export const createBillSchema = z
+  .object({
+    name: z.string().trim().min(1, "Bill name is required").max(120),
+    amount: positiveMoneySchema,
+    currency: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
+      .default("INR"),
+    dueDate: isoDateString,
+    recurrence: recurrenceEnum.default("monthly"),
+    intervalDays: z.number().int().min(1).max(3650).nullable().optional(),
+    intervalMonths: z.number().int().min(1).max(120).nullable().optional(),
+    endOfMonth: z.boolean().optional(),
+    maxOccurrences: z.number().int().min(1).max(1000).nullable().optional(),
+    endDate: isoDateString.nullable().optional(),
+    trialEndsAt: isoDateString.nullable().optional(),
+    isSubscription: z.boolean().default(false),
+    reminderDays: z.number().int().min(0).max(MAX_BILL_REMINDER_DAYS).default(3),
+    vendor: z.string().trim().max(100).nullable().optional(),
+    priority: z.enum(["low", "medium", "high"]).optional(),
+    tags: z.array(z.string().trim().min(1).max(24)).max(10).optional(),
+    icon: z.string().trim().max(40).nullable().optional(),
+    category: z.string().trim().max(40).nullable().optional(),
+    notes: z.string().trim().max(500).nullable().optional(),
+    accountId: z
+      .string()
+      .regex(objectIdRegex, "Invalid accountId format")
+      .nullable()
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.recurrence !== "custom" ||
+      (typeof data.intervalDays === "number" && data.intervalDays > 0) ||
+      (typeof data.intervalMonths === "number" && data.intervalMonths > 0),
+    {
+      message: "Custom recurrence requires intervalDays or intervalMonths",
+    },
+  );
 
 export const updateBillSchema = z
   .object({
@@ -44,8 +77,20 @@ export const updateBillSchema = z
     amount: positiveMoneySchema.optional(),
     dueDate: isoDateString.optional(),
     recurrence: recurrenceEnum.optional(),
+    intervalDays: z.number().int().min(1).max(3650).nullable().optional(),
+    intervalMonths: z.number().int().min(1).max(120).nullable().optional(),
+    endOfMonth: z.boolean().optional(),
+    maxOccurrences: z.number().int().min(1).max(1000).nullable().optional(),
+    endDate: isoDateString.nullable().optional(),
+    trialEndsAt: isoDateString.nullable().optional(),
     isSubscription: z.boolean().optional(),
-    reminderDays: z.number().int().min(0).max(60).optional(),
+    reminderDays: z.number().int().min(0).max(MAX_BILL_REMINDER_DAYS).optional(),
+    vendor: z.string().trim().max(100).nullable().optional(),
+    priority: z.enum(["low", "medium", "high"]).optional(),
+    tags: z.array(z.string().trim().min(1).max(24)).max(10).optional(),
+    icon: z.string().trim().max(40).nullable().optional(),
+    category: z.string().trim().max(40).nullable().optional(),
+    notes: z.string().trim().max(500).nullable().optional(),
     accountId: z
       .string()
       .regex(objectIdRegex, "Invalid accountId format")
@@ -65,6 +110,7 @@ export const listBillsQuerySchema = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  subscriptionStatus: z.enum(["active", "paused", "cancelled"]).optional(),
   overdue: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
@@ -86,6 +132,14 @@ export const payBillSchema = z.object({
   paidAt: isoDateString.optional(),
   note: z.string().trim().max(200).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
+});
+
+export const snoozeBillSchema = z.object({
+  snoozeDays: z.number().int().min(1).max(30).default(1),
+});
+
+export const cancelSubscriptionSchema = z.object({
+  reason: z.string().trim().max(200).nullable().optional(),
 });
 
 export type CreateBillInput = z.infer<typeof createBillSchema>;

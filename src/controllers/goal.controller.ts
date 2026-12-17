@@ -62,12 +62,28 @@ export const deleteGoalHandler = asyncHandler(
 export const contributeGoalHandler = asyncHandler(
   async (req: AuthenticatedRequest, res: Response) => {
     if (!req.user) throw ApiError.unauthorized("Authentication required");
+    const headerKey = req.header("Idempotency-Key") ?? req.header("idempotency-key");
     const data = await goalService.contributeToGoal(
       req.user.id,
       req.params.id as string,
-      req.body,
+      {
+        ...req.body,
+        ...(headerKey && !req.body?.idempotencyKey ? { idempotencyKey: headerKey } : {}),
+      },
     );
     return ApiResponse.created(data, "Goal contribution recorded successfully").send(res);
+  },
+);
+
+export const deleteGoalContributionHandler = asyncHandler(
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user) throw ApiError.unauthorized("Authentication required");
+    const data = await goalService.deleteGoalContribution(
+      req.user.id,
+      req.params.id as string,
+      req.params.contributionId as string,
+    );
+    return ApiResponse.ok(data, "Goal contribution deleted successfully").send(res);
   },
 );
 

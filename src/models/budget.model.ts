@@ -7,9 +7,13 @@ export type BudgetPeriod =
   | "yearly"
   | "custom";
 
+export type BudgetScopeType = "categories" | "all";
+
 export interface IBudget extends Document {
   userId: Types.ObjectId;
   categoryId?: Types.ObjectId | null;
+  categoryIds: Types.ObjectId[];
+  scopeType?: BudgetScopeType | null;
   name?: string | null;
   limitAmount: number;
   limitPaise: number;
@@ -33,6 +37,16 @@ const budgetSchema = new Schema<IBudget>(
     categoryId: {
       type: Schema.Types.ObjectId,
       ref: "TransactionCategory",
+      default: null,
+    },
+    categoryIds: {
+      type: [Schema.Types.ObjectId],
+      ref: "TransactionCategory",
+      default: [],
+    },
+    scopeType: {
+      type: String,
+      enum: ["categories", "all"],
       default: null,
     },
     name: {
@@ -107,7 +121,10 @@ budgetSchema.index(
   { userId: 1, categoryId: 1, period: 1 },
   {
     unique: true,
-    partialFilterExpression: { deletedAt: null },
+    partialFilterExpression: {
+      deletedAt: null,
+      categoryId: { $type: "objectId" },
+    },
     name: "uq_budgets_user_cat_period",
   },
 );

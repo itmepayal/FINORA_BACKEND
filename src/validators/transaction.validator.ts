@@ -24,7 +24,13 @@ export const createTransactionSchema = z.object({
     toAccountId: z.string().regex(objectIdRegex, 'Invalid toAccountId').nullable().optional(),
     categoryId: z.string().regex(objectIdRegex, 'Invalid categoryId'),
     type: z.enum(['expense', 'income', 'transfer']),
-    amount: z.coerce.number().positive('Transaction amount must be greater than 0').finite(),
+    amount: z.coerce
+        .number()
+        .positive('Transaction amount must be greater than 0')
+        .finite()
+        .refine((val) => Math.abs(val * 100 - Math.round(val * 100)) < 1e-6, {
+            message: 'Amount cannot have more than 2 decimal places',
+        }),
     currency: z.string().trim().length(3).toUpperCase().default('INR'),
     name: z.string().trim().min(1, 'Transaction title is required').max(120),
     occurredAt: z.coerce.date().default(() => new Date()),
@@ -39,7 +45,14 @@ export const updateTransactionSchema = z
         toAccountId: z.string().regex(objectIdRegex, 'Invalid toAccountId').nullable().optional(),
         categoryId: z.string().regex(objectIdRegex, 'Invalid categoryId').optional(),
         type: z.enum(['expense', 'income', 'transfer']).optional(),
-        amount: z.coerce.number().positive('Transaction amount must be greater than 0').finite().optional(),
+        amount: z.coerce
+            .number()
+            .positive('Transaction amount must be greater than 0')
+            .finite()
+            .refine((val) => Math.abs(val * 100 - Math.round(val * 100)) < 1e-6, {
+                message: 'Amount cannot have more than 2 decimal places',
+            })
+            .optional(),
         currency: z.string().trim().length(3).toUpperCase().optional(),
         name: z.string().trim().min(1).max(120).optional(),
         occurredAt: z.coerce.date().optional(),

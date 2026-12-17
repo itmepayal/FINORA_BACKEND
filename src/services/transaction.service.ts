@@ -21,6 +21,33 @@ import {
   UpdateTransactionInput,
 } from "../validators/transaction.validator";
 
+const PROTECTED_SYSTEM_LEDGER_TYPES = new Set([
+  "opening_balance",
+  "adjustment",
+  "reversal",
+  "goal_transfer_in",
+  "goal_transfer_out",
+  "goal_allocation",
+  "goal_release",
+  "liability_payment",
+  "investment_purchase",
+  "investment_sale",
+  "loan_disbursement",
+  "loan_principal",
+  "loan_interest",
+  "split_settlement_out",
+  "split_settlement_in",
+]);
+
+function assertEditableUserTransaction(type: string, action: "edit" | "delete") {
+  if (PROTECTED_SYSTEM_LEDGER_TYPES.has(type)) {
+    throw ApiError.forbidden(
+      `System-generated ledger entries (${type}) cannot be ${action === "edit" ? "edited" : "deleted"}`,
+      "SYSTEM_LEDGER_READONLY",
+    );
+  }
+}
+
 function collectAccountIds(
   ...ids: Array<Types.ObjectId | string | null | undefined>
 ): string[] {
@@ -44,7 +71,11 @@ async function validateOwnedAccount(userId: string, accountId?: string | null) {
   return acc;
 }
 
-async function validateAccessibleCategory(userId: string, categoryId: string) {
+async function validateAccessibleCategory(
+  userId: string,
+  categoryId: string,
+  txType?: "income" | "expense" | "transfer",
+) {
   const cat = await TransactionCategoryModel.findOne({
     _id: categoryId,
     $or: [{ userId: null }, { userId }],
@@ -53,6 +84,16 @@ async function validateAccessibleCategory(userId: string, categoryId: string) {
     throw ApiError.notFound(
       "Transaction category not found",
       "CATEGORY_NOT_FOUND",
+    );
+  }
+  if (
+    txType &&
+    txType !== "transfer" &&
+    cat.kind !== "all" &&
+    cat.kind !== txType
+  ) {
+    throw ApiError.badRequest(
+      `Category "${cat.name}" cannot be used for ${txType} transactions`,
     );
   }
   return cat;
@@ -151,7 +192,7 @@ export async function createTransaction(
   }
 
   await Promise.all([
-    validateAccessibleCategory(userId, input.categoryId),
+    validateAccessibleCategory(userId, input.categoryId, input.type),
     validateOwnedAccount(userId, input.accountId),
     validateOwnedAccount(userId, input.toAccountId),
   ]);
@@ -223,9 +264,17 @@ export async function updateTransaction(
     throw ApiError.notFound("Transaction not found", "TRANSACTION_NOT_FOUND");
   }
 
+  assertEditableUserTransaction(existing.type, "edit");
+
+  const nextType = input.type ?? existing.type;
+  const categoryTxType =
+    nextType === "income" || nextType === "expense" || nextType === "transfer"
+      ? nextType
+      : undefined;
+
   await Promise.all([
     input.categoryId
-      ? validateAccessibleCategory(userId, input.categoryId)
+      ? validateAccessibleCategory(userId, input.categoryId, categoryTxType)
       : Promise.resolve(null),
     input.accountId !== undefined
       ? validateOwnedAccount(userId, input.accountId)
@@ -252,7 +301,6 @@ export async function updateTransaction(
     updates.amountPaise = nextPaise;
     updates.amount = fromPaise(nextPaise);
   }
-  const nextType = input.type ?? existing.type;
   if (nextType === "transfer") {
     const nextSource =
       input.accountId !== undefined ? input.accountId : existing.accountId;
@@ -293,6 +341,18 @@ export async function updateTransaction(
 }
 
 export async function deleteTransaction(userId: string, transactionId: string) {
+  const target = await TransactionModel.findOne({
+    _id: transactionId,
+    userId,
+    deletedAt: null,
+  }).exec();
+
+  if (!target) {
+    throw ApiError.notFound("Transaction not found", "TRANSACTION_NOT_FOUND");
+  }
+
+  assertEditableUserTransaction(target.type, "delete");
+
   const existing = await TransactionModel.findOneAndUpdate(
     { _id: transactionId, userId, deletedAt: null },
     { $set: { deletedAt: new Date(), status: "voided" } },

@@ -54,6 +54,12 @@ export const listGoalsQuerySchema = z.object({
   search: z.string().trim().max(40).optional(),
   sortBy: z.enum(["createdAt", "targetAmount", "progress"]).default("createdAt"),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),
+  tzOffsetMinutes: z.coerce.number().int().min(-720).max(840).optional(),
+});
+
+export const goalContributionParamSchema = z.object({
+  id: z.string().regex(objectIdRegex, "Invalid goal ID"),
+  contributionId: z.string().regex(objectIdRegex, "Invalid contribution ID"),
 });
 
 export const contributeGoalSchema = z.object({
@@ -61,6 +67,8 @@ export const contributeGoalSchema = z.object({
   amount: positiveMoneySchema,
   direction: z.enum(["allocate", "release"]).default("allocate"),
   note: z.string().trim().max(200).nullable().optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  confirmOverTarget: z.boolean().optional(),
 });
 
 export const listGoalContributionsQuerySchema = z.object({
@@ -71,6 +79,7 @@ export const listGoalContributionsQuerySchema = z.object({
 
 export const updateGoalStatusSchema = z.object({
   status: z.enum(["active", "completed", "archived"]),
+  archiveAction: z.enum(["release", "keep_reserved"]).optional(),
 });
 
 export type CreateGoalInput = z.infer<typeof createGoalSchema>;
